@@ -589,8 +589,8 @@ static void write_root_script(void) {
       "echo \"[*] proc: $(grep -E '^(Uid|Gid|CapEff|Seccomp):' /proc/self/status 2>/dev/null | tr '\\n' ' ')\" >>\"$LOG\"\n"
       "if [ \"$(id -u)\" -ne 0 ]; then echo '[!] temp su unavailable; aborting' >>\"$LOG\"; exit 1; fi\n"
 
-      "KSU_LKM=/data/local/tmp/kernelsu_ruby.ko\n"
-      "KSUD=$(find /data/app -path '*/me.weishu.kernelsu*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n"
+      "KSUD=/data/local/tmp/ksud-ruby\n"
+      "if [ ! -x \"$KSUD\" ]; then KSUD=$(find /data/app -path '*/me.weishu.kernelsu*/lib/arm64/libksud.so' 2>/dev/null | head -1); fi\n"
 
       "if [ \"${GHOSTLOCK_DISABLE_MODULES:-0}\" = \"1\" ]; then\n"
       "  echo '[*] safe mode: disabling modules' >>\"$LOG\"\n"
@@ -602,21 +602,6 @@ static void write_root_script(void) {
       "  done\n"
       "  echo \"[*] safe mode: $n disabled\" >>\"$LOG\"\n"
       "fi\n"
-
-      "KSU_READY=0\n"
-      "if [ -n \"$KSUD\" ] && [ -f \"$KSU_LKM\" ]; then\n"
-      "  \"$KSUD\" insmod \"$KSU_LKM\" >>\"$LOG\" 2>&1\n"
-      "  for i in $(seq 1 50); do\n"
-      "    if grep -q kernelsu /proc/modules 2>/dev/null; then KSU_READY=1; break; fi\n"
-      "    sleep 0.1\n"
-      "  done\n"
-      "else\n"
-      "  echo '[!] ksud or .ko missing' >>\"$LOG\"\n"
-      "fi\n"
-
-      "if [ \"$KSU_READY\" -ne 1 ]; then echo '[!] KernelSU not loaded' >>\"$LOG\"; exit 1; fi\n"
-      "echo '[+] KernelSU module loaded' >>\"$LOG\"\n"
-
 
       "# step 1: restore policy\n"
       "POLICY=$(mktemp \"$HOME_DIR/.ghostlock_policy.XXXXXX\") || {\n"
@@ -663,6 +648,25 @@ static void write_root_script(void) {
       "done\n"
       "echo \"[*] policy fixup rc=$FIXUP_RC\" >>\"$LOG\"\n"
       "rm -f \"$POLICY\"\n"
+
+
+      "KSU_READY=0\n"
+      "if [ -n \"$KSUD\" ]; then\n"
+      "  chmod 755 \"$KSUD\" 2>/dev/null\n"
+      "  echo \"[*] trying ksud late-load ksud=$KSUD\" >>\"$LOG\"\n"
+      "  \"$KSUD\" late-load --kmi ruby >>\"$LOG\" 2>&1\n"
+      "  # late-load daemonizes and returns immediately, before the module\n"
+      "  # is loaded. Wait for initstate=live before proceeding to enforce.\n"
+      "  # The policy fixup already ran above, so no later load_policy\n"
+      "  # can wipe the rules applied here.\n"
+      "  for i in $(seq 1 200); do\n"
+      "    if grep -q kernelsu /proc/modules 2>/dev/null && [ \"$(cat /sys/module/kernelsu/initstate 2>/dev/null)\" = live ]; then KSU_READY=1; break; fi\n"
+      "    sleep 0.1\n"
+      "  done\n"
+      "fi\n"
+
+      "if [ \"$KSU_READY\" -ne 1 ]; then echo '[!] KernelSU not loaded' >>\"$LOG\"; exit 1; fi\n"
+      "echo '[+] KernelSU module loaded' >>\"$LOG\"\n"
 
       /*"# Start the independent root listener before re-enforcing SELinux.  The\n"
       "# worker was re-labelled to u:r:shell:s0, which is allowed to bind the\n"
